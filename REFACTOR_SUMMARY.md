@@ -170,7 +170,7 @@ Share new URL: `https://stretchlab-notes-hub-unified.onrender.com`
 ### Environment Variables Needed
 ```
 ANTHROPIC_API_KEY=sk-ant-api03-YOUR_KEY (REQUIRED)
-ADMIN_PASSWORD=your_password (optional, default: admin2024)
+ADMIN_PASSWORD=your_password (optional; dashboard is disabled when unset)
 PORT=10000 (optional, default: 10000)
 ```
 

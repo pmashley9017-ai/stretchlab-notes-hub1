@@ -46,7 +46,7 @@ git push origin main
    - **Value:** Paste your full Anthropic API key (`sk-ant-api03-...`)
    - Click **Add Environment Variable** again
    - **Key:** `ADMIN_PASSWORD`
-   - **Value:** Your admin password (e.g., `20210ates`)
+   - **Value:** Your admin password (choose a strong one; do not write it in this repo)
    - **Key:** `PORT`
    - **Value:** `10000`
 
@@ -61,7 +61,7 @@ git push origin main
 1. **Open:** `https://stretchlab-notes-hub-unified.onrender.com`
 2. **Try Full Session Form tab** → Fill out a test session → Click "Generate Note"
 3. **Try Quick Voice Notes tab** → Record a test note
-4. **Check Dashboard:** `https://stretchlab-notes-hub-unified.onrender.com/api/dashboard?pw=20210ates`
+4. **Check Dashboard:** `https://stretchlab-notes-hub-unified.onrender.com/api/dashboard?pw=YOUR_ADMIN_PASSWORD`
    - Should show usage stats
 
 ✅ **If all works, proceed to Phase 4.**
@@ -108,7 +108,7 @@ git push origin main
 - ✅ `https://stretchlab-notes-hub-unified.onrender.com`
 
 **Admin Dashboard:**
-- ✅ `https://stretchlab-notes-hub-unified.onrender.com/api/dashboard?pw=20210ates`
+- ✅ `https://stretchlab-notes-hub-unified.onrender.com/api/dashboard?pw=YOUR_ADMIN_PASSWORD`
 
 **Send this to Flexologists:**
 ```
@@ -182,7 +182,7 @@ Thanks!
 → Check server logs in Render dashboard
 
 ### "Dashboard won't load"
-→ Check the admin password is correct: `?pw=20210ates`
+→ Check the admin password is correct: `?pw=YOUR_ADMIN_PASSWORD`
 → Make sure you're using the new URL
 
 ### "Old app still works"
