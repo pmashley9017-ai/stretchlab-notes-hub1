@@ -2,7 +2,15 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<meta name="theme-color" content="#1b2631">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" type="image/png" sizes="32x32" href="/icons/favicon-32.png">
+<link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="SL Notes">
 <title>StretchLab Session Notes Hub</title>
 <link href="https://fonts.googleapis.com/css2?family=DM+Serif+Display:ital@0;1&family=DM+Sans:wght@300;400;500;600&display=swap" rel="stylesheet">
 <style>
@@ -459,9 +467,21 @@
       padding: 20px;
     }
   }
+
+  /* INSTALLED APP (PWA) */
+  @media (display-mode: standalone) {
+    header { padding-top: calc(16px + env(safe-area-inset-top)); }
+  }
+  #offline-banner {
+    display: none; position: fixed; left: 0; right: 0; bottom: 0; z-index: 300;
+    background: var(--red); color: white; text-align: center; font-size: 0.85rem;
+    padding: 10px 16px calc(10px + env(safe-area-inset-bottom));
+  }
+  body.is-offline #offline-banner { display: block; }
 </style>
 </head>
 <body>
+<div id="offline-banner">You're offline. You can keep filling in the form, but generating a note needs internet.</div>
 
 <header>
   <div class="logo">
@@ -1592,7 +1612,7 @@
     } catch(err) {
       document.getElementById('ai-loading').style.display = 'none';
       document.getElementById('ai-output').innerHTML =
-        '<p style="color:red"><strong>Error:</strong> ' + err.message + '<br><br>Make sure the proxy server is running.</p>';
+        '<p style="color:red"><strong>Error:</strong> ' + (navigator.onLine ? err.message + '<br><br>Make sure the server is running.' : 'You\'re offline. Connect to the internet and tap Generate again.') + '</p>';
       document.getElementById('ai-output').style.display = 'block';
     }
   }
@@ -1784,7 +1804,7 @@ Extract the relevant clinical information and write a polished, professional not
       document.getElementById('qv-output').textContent = text;
       document.getElementById('qv-output-section').style.display = 'block';
     } catch(e) {
-      showError('qv-error', 'Error: ' + e.message);
+      showError('qv-error', navigator.onLine ? 'Error: ' + e.message : 'You\'re offline. Connect to the internet and try again.');
     } finally {
       btn.disabled = false;
       btn.textContent = '✦ Generate Note';
@@ -1820,6 +1840,21 @@ Extract the relevant clinical information and write a polished, professional not
   window.addEventListener('DOMContentLoaded', () => {
     setupQVSpeech();
   });
+
+
+  // ═══════════════════════════════════════════════════════════════════════════════
+  // INSTALLABLE APP (PWA)
+  // ═══════════════════════════════════════════════════════════════════════════════
+
+  if ('serviceWorker' in navigator) {
+    window.addEventListener('load', () => {
+      navigator.serviceWorker.register('/sw.js').catch((e) => console.warn('Service worker failed:', e));
+    });
+  }
+  function updateOnlineState() { document.body.classList.toggle('is-offline', !navigator.onLine); }
+  window.addEventListener('online', updateOnlineState);
+  window.addEventListener('offline', updateOnlineState);
+  window.addEventListener('DOMContentLoaded', updateOnlineState);
 
 </script>
 </body>
