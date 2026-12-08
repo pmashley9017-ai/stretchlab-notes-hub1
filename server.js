@@ -1,4 +1,5 @@
 const express = require('express');
+const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 
@@ -13,10 +14,25 @@ const ANTHROPIC_KEY = process.env.ANTHROPIC_API_KEY || '';
 const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || '';
 const MODEL = process.env.CLAUDE_MODEL || 'claude-sonnet-5-5';
 const MAX_TOKENS = 8000;            // room for thinking plus a short note
+// Shared team access code for /api/generate. Flexologists enter it once per device.
+const TEAM_ACCESS_CODE = process.env.TEAM_ACCESS_CODE || '';
+if (!TEAM_ACCESS_CODE) console.warn('WARNING: TEAM_ACCESS_CODE is not set. /api/generate is only protected by the same-site check.');
 const RATE_LIMIT_PER_HOUR = Number(process.env.RATE_LIMIT_PER_HOUR) || 60;
 
 function escapeHtml(s) {
   return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+function safeEqual(a, b) {
+  const ha = crypto.createHash('sha256').update(String(a)).digest();
+  const hb = crypto.createHash('sha256').update(String(b)).digest();
+  return crypto.timingSafeEqual(ha, hb);
+}
+
+function hasTeamCode(req) {
+  if (!TEAM_ACCESS_CODE) return true;
+  const code = req.get('x-team-code') || '';
+  return Boolean(code) && safeEqual(code, TEAM_ACCESS_CODE);
 }
 
 function checkAdmin(req) {
@@ -39,7 +55,12 @@ function rateLimited(ip) {
   return recent.length > RATE_LIMIT_PER_HOUR;
 }
 
-const LOG_FILE = '/tmp/sl_usage.json';
+// Usage log. /tmp is wiped on every restart, so default to ./data and let
+// USAGE_LOG_PATH point at a persistent disk (on Render: add a Disk mounted at
+// /var/data and set USAGE_LOG_PATH=/var/data/sl_usage.json).
+const LOG_FILE = process.env.USAGE_LOG_PATH || path.join(__dirname, 'data', 'sl_usage.json');
+try { fs.mkdirSync(path.dirname(LOG_FILE), { recursive: true }); } catch (e) {}
+console.log('Usage log file:', LOG_FILE);
 
 function loadLog() {
   try {
@@ -49,7 +70,14 @@ function loadLog() {
 }
 
 function saveLog(log) {
-  try { fs.writeFileSync(LOG_FILE, JSON.stringify(log, null, 2)); } catch(e) {}
+  try {
+    // Write then rename, so a crash mid-write can't corrupt the log.
+    const tmp = LOG_FILE + '.tmp';
+    fs.writeFileSync(tmp, JSON.stringify(log, null, 2));
+    fs.renameSync(tmp, LOG_FILE);
+  } catch(e) {
+    console.error('Could not save usage log:', e.message);
+  }
 }
 
 function recordUsage(flexologist) {
@@ -57,7 +85,7 @@ function recordUsage(flexologist) {
   const today = new Date().toISOString().slice(0, 10);
   log.total = (log.total || 0) + 1;
   log.byDate[today] = (log.byDate[today] || 0) + 1;
-  const key = (flexologist || 'unknown').toLowerCase().trim();
+  const key = String(flexologist || 'unknown').slice(0, 120).toLowerCase().trim();
   log.byFlex[key] = (log.byFlex[key] || 0) + 1;
   saveLog(log);
 }
@@ -71,6 +99,9 @@ app.post('/api/generate', async (req, res) => {
 
   if (!sameSite(req)) {
     return res.status(403).json({ error: 'Requests must come from the Notes Hub page.' });
+  }
+  if (!hasTeamCode(req)) {
+    return res.status(401).json({ error: 'Team access code required.', code: 'team_code_required' });
   }
   if (rateLimited(req.ip)) {
     return res.status(429).json({ error: 'Too many notes this hour. Please try again later.' });

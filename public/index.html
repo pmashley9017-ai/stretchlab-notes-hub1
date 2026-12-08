@@ -1539,6 +1539,21 @@
     ].join('\n');
   }
 
+  // Calls the note API with the team access code. Asks for the code once,
+  // remembers it on this device, and asks again if it is wrong or changed.
+  async function teamFetch(url, opts) {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const code = localStorage.getItem('sl_team_code') || '';
+      const headers = Object.assign({}, (opts && opts.headers) || {}, { 'X-Team-Code': code });
+      const resp = await fetch(url, Object.assign({}, opts, { headers }));
+      if (resp.status !== 401) return resp;
+      const entered = window.prompt(code ? 'That team access code did not work. Please enter the current code:' : 'Enter the StretchLab team access code:');
+      if (!entered) return resp;
+      localStorage.setItem('sl_team_code', entered.trim());
+    }
+    return fetch(url, opts);
+  }
+
   async function generateNotes() {
     const PROXY_URL = '/api/generate';
 
@@ -1553,7 +1568,7 @@
       ' - ' + (state.email||'');
 
     try {
-      const resp = await fetch(PROXY_URL, {
+      const resp = await teamFetch(PROXY_URL, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -1761,7 +1776,7 @@ ${prevNote ? 'Previous session note for context:\n"' + prevNote + '"\n\n' : ''}T
 Extract the relevant clinical information and write a polished, professional note. No preamble — just the note.`;
 
     try {
-      const resp = await fetch('/api/generate', {
+      const resp = await teamFetch('/api/generate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

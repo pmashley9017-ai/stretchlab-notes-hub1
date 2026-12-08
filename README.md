@@ -61,7 +61,9 @@ stretchlab-notes-hub-unified/
    - **Instance Type:** Free (or paid for production)
 5. **Environment Variables:**
    - **ANTHROPIC_API_KEY:** `sk-ant-api03-...` (your full key)
-   - **ADMIN_PASSWORD:** `YourAdminPassword2024`
+   - **ADMIN_PASSWORD:** a long, unique password (keep it out of the repo)
+   - **TEAM_ACCESS_CODE:** the shared code Flexologists enter once per device
+   - **USAGE_LOG_PATH:** `/var/data/sl_usage.json` (add a Render Disk at `/var/data` so stats survive restarts)
 6. **Create Web Service** → Deploy
 
 **Deployment takes ~2 minutes.**
@@ -79,11 +81,11 @@ Once deployed to Render, you'll have:
   - 🎤 Quick Voice Notes
 
 ### Admin Dashboard
-- **URL:** `https://stretchlab-notes-hub-unified.onrender.com/api/dashboard?pw=YourAdminPassword2024`
+- **URL:** `https://stretchlab-notes-hub-unified.onrender.com/api/dashboard?pw=<admin password>`
 - **Shows:** Total notes, cost estimate, flexologist usage, last 30 days
 
 ### API Stats (JSON)
-- **URL:** `https://stretchlab-notes-hub-unified.onrender.com/api/stats?pw=YourAdminPassword2024`
+- **URL:** `https://stretchlab-notes-hub-unified.onrender.com/api/stats?pw=<admin password>`
 - **Returns:** JSON with usage metrics
 
 ### Health Check
@@ -167,7 +169,7 @@ The app tracks:
 - **Notes per flexologist** (by email)
 - **Estimated API cost** ($0.004/note)
 
-Data is stored in `/tmp/sl_usage.json` and persists within the same Render instance. Note: Render free tier instances reset weekly, so usage is not permanent.
+Data is stored at `USAGE_LOG_PATH` (default `./data/sl_usage.json`). Render's normal filesystem is wiped on every deploy and restart, so to keep stats, add a Render Disk mounted at `/var/data` and set `USAGE_LOG_PATH=/var/data/sl_usage.json`.
 
 ---
 
@@ -216,7 +218,7 @@ Data is stored in `/tmp/sl_usage.json` and persists within the same Render insta
 ## ❓ FAQ
 
 **Q: Do Flexologists still need a password?**
-A: No - password auth has been completely removed. They just open the app and start using it.
+A: They enter a shared team access code (TEAM_ACCESS_CODE) the first time they generate a note on a device, and the app remembers it. Changing the code in Render makes everyone enter the new one.
 
 **Q: What about the admin dashboard?**
 A: Still requires `?pw=adminPassword` in the URL to access stats.
@@ -238,6 +240,8 @@ A: Yes - it's a standard Node.js/Express app. Compatible with any Node host (AWS
 - [ ] Render Web Service created
 - [ ] ANTHROPIC_API_KEY set in Render env vars
 - [ ] ADMIN_PASSWORD set in Render env vars
+- [ ] TEAM_ACCESS_CODE set in Render env vars
+- [ ] Render Disk mounted at /var/data and USAGE_LOG_PATH set
 - [ ] Deployment successful (green status)
 - [ ] App loads at https://stretchlab-notes-hub-unified.onrender.com
 - [ ] Can generate a test note
