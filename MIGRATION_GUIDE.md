@@ -47,6 +47,10 @@ git push origin main
    - Click **Add Environment Variable** again
    - **Key:** `ADMIN_PASSWORD`
    - **Value:** Your admin password (choose a strong one; do not write it in this repo)
+   - **Key:** `TEAM_ACCESS_CODE`
+   - **Value:** The shared code Flexologists enter once per device
+   - **Key:** `USAGE_LOG_PATH`
+   - **Value:** `/var/data/sl_usage.json` (add a Render Disk mounted at `/var/data` first)
    - **Key:** `PORT`
    - **Value:** `10000`
 
@@ -124,7 +128,7 @@ The session notes app has been updated! 📝
 - Faster (no more external proxy)
 - Simpler (one app instead of two)
 - Same features (Full Form + Quick Voice)
-- Same passwords? NO! Just open and use it - no auth needed
+- Enter the team access code once on each device (ask your manager for it)
 
 📋 Bookmark the new link and let me know if you have questions.
 
@@ -211,6 +215,7 @@ Thanks!
 - [ ] Render service is created and deploying
 - [ ] ANTHROPIC_API_KEY is set in Render env vars
 - [ ] ADMIN_PASSWORD is set in Render env vars
+- [ ] TEAM_ACCESS_CODE is set in Render env vars
 - [ ] Service status shows "Live" (green)
 - [ ] Can access the app at new URL
 - [ ] Can generate a test note
