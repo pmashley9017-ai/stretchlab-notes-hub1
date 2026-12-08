@@ -1,15 +1,43 @@
 const express = require('express');
-const cors = require('cors');
 const fs = require('fs');
 const path = require('path');
 
 const app = express();
-app.use(cors());
-app.use(express.json({ limit: '10mb' }));
+app.set('trust proxy', 1); // Render sits behind a proxy; needed for real client IPs
+// No cross-site CORS: the page and the API are served from the same origin.
+app.use(express.json({ limit: '200kb' }));
 app.use(express.static(path.join(__dirname, 'public')));
 
 const ANTHROPIC_KEY = process.env.ANTHROPIC_API_KEY || '';
-const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || 'admin2024';
+// No default: the admin dashboard stays disabled until ADMIN_PASSWORD is set.
+const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || '';
+const MODEL = process.env.CLAUDE_MODEL || 'claude-sonnet-5-5';
+const MAX_TOKENS = 8000;            // room for thinking plus a short note
+const RATE_LIMIT_PER_HOUR = Number(process.env.RATE_LIMIT_PER_HOUR) || 60;
+
+function escapeHtml(s) {
+  return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+function checkAdmin(req) {
+  return ADMIN_PASSWORD && req.query.pw === ADMIN_PASSWORD;
+}
+
+// Only accept note requests sent by this site's own page.
+function sameSite(req) {
+  const src = req.get('origin') || req.get('referer') || '';
+  try { return new URL(src).host === req.get('host'); } catch (e) { return false; }
+}
+
+// Simple per-IP limit so a leaked URL can't run up the API bill.
+const hits = new Map();
+function rateLimited(ip) {
+  const now = Date.now(), hour = 60 * 60 * 1000;
+  const recent = (hits.get(ip) || []).filter(t => now - t < hour);
+  recent.push(now);
+  hits.set(ip, recent);
+  return recent.length > RATE_LIMIT_PER_HOUR;
+}
 
 const LOG_FILE = '/tmp/sl_usage.json';
 
@@ -39,37 +67,63 @@ function recordUsage(flexologist) {
 // ─────────────────────────────────────────────────────────────────────────────
 
 app.post('/api/generate', async (req, res) => {
-  const { messages, max_tokens, flexologist } = req.body;
+  const { messages, flexologist } = req.body || {};
 
+  if (!sameSite(req)) {
+    return res.status(403).json({ error: 'Requests must come from the Notes Hub page.' });
+  }
+  if (rateLimited(req.ip)) {
+    return res.status(429).json({ error: 'Too many notes this hour. Please try again later.' });
+  }
+  if (!Array.isArray(messages) || messages.length === 0 || messages.length > 4 ||
+      !messages.every(m => m && m.role === 'user' && typeof m.content === 'string' && m.content.length <= 20000)) {
+    return res.status(400).json({ error: 'Invalid note request.' });
+  }
   if (!ANTHROPIC_KEY) {
     return res.status(500).json({ error: 'API key not configured on server.' });
   }
 
   try {
-    const response = await fetch('https://api.anthropic.com/v1/messages', {
+    const response = await fetch(process.env.ANTHROPIC_API_URL || 'https://api.anthropic.com/v1/messages', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         'x-api-key': ANTHROPIC_KEY,
-        'anthropic-version': '2023-06-01'
+        'anthropic-version': '2023-06-01',
+        // If a safety check declines a request, the API retries it on a fallback model.
+        'anthropic-beta': 'server-side-fallback-2026-07-01'
       },
       body: JSON.stringify({
-        model: 'claude-sonnet-4-5',
-        max_tokens: max_tokens || 1024,
-        messages
+        model: MODEL,
+        max_tokens: MAX_TOKENS,
+        output_config: { effort: 'low' },
+        fallbacks: 'default',
+        messages: messages.map(m => ({ role: 'user', content: m.content }))
       })
     });
 
     const data = await response.json();
-    if (response.ok) recordUsage(flexologist);
-    res.status(response.status).json(data);
+    if (!response.ok) {
+      console.error('Anthropic API error', response.status, JSON.stringify(data));
+      return res.status(response.status).json(data);
+    }
+
+    // Send only the note text to the browser (drop thinking and fallback blocks).
+    const textBlocks = (data.content || []).filter(b => b.type === 'text' && b.text);
+    if (data.stop_reason === 'refusal' || textBlocks.length === 0) {
+      console.error('No note text returned', data.stop_reason, JSON.stringify(data.stop_details || null));
+      return res.status(502).json({ error: 'The AI did not return a note (' + data.stop_reason + '). Please try again.' });
+    }
+    recordUsage(flexologist);
+    res.json({ content: textBlocks.map(b => ({ type: 'text', text: b.text })), stop_reason: data.stop_reason });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    console.error('Generate failed', err);
+    res.status(500).json({ error: 'Could not reach the note service.' });
   }
 });
 
 app.get('/api/stats', (req, res) => {
-  if (!req.query.pw || req.query.pw !== ADMIN_PASSWORD) {
+  if (!checkAdmin(req)) {
     return res.status(401).json({ error: 'Invalid admin password.' });
   }
   const log = loadLog();
@@ -83,8 +137,8 @@ app.get('/api/stats', (req, res) => {
 });
 
 app.get('/api/dashboard', (req, res) => {
-  if (!req.query.pw || req.query.pw !== ADMIN_PASSWORD) {
-    return res.status(401).send('<h2>Add ?pw=yourAdminPassword to the URL</h2>');
+  if (!checkAdmin(req)) {
+    return res.status(401).send('<h2>Not authorized.</h2>');
   }
   const log = loadLog();
   const byDate = log.byDate || {};
@@ -92,8 +146,8 @@ app.get('/api/dashboard', (req, res) => {
   const estimatedCost = ((log.total || 0) * 0.004).toFixed(2);
   const sortedDates = Object.entries(byDate).sort(([a],[b]) => b.localeCompare(a)).slice(0,30);
   const sortedFlex  = Object.entries(byFlex).sort(([,a],[,b]) => b - a);
-  const dateRows = sortedDates.map(([d,n]) => `<tr><td>${d}</td><td>${n}</td></tr>`).join('');
-  const flexRows = sortedFlex.map(([f,n]) => `<tr><td>${f}</td><td>${n}</td></tr>`).join('');
+  const dateRows = sortedDates.map(([d,n]) => `<tr><td>${escapeHtml(d)}</td><td>${Number(n)}</td></tr>`).join('');
+  const flexRows = sortedFlex.map(([f,n]) => `<tr><td>${escapeHtml(f)}</td><td>${Number(n)}</td></tr>`).join('');
 
   res.send(`<!DOCTYPE html><html><head><title>StretchLab Usage</title>
 <meta name="viewport" content="width=device-width,initial-scale=1">
