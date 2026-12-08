@@ -84,25 +84,38 @@ app.post('/api/generate', async (req, res) => {
   }
 
   try {
-    const response = await fetch('https://api.anthropic.com/v1/messages', {
+    const response = await fetch(process.env.ANTHROPIC_API_URL || 'https://api.anthropic.com/v1/messages', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         'x-api-key': ANTHROPIC_KEY,
-        'anthropic-version': '2023-06-01'
+        'anthropic-version': '2023-06-01',
+        // If a safety check declines a request, the API retries it on a fallback model.
+        'anthropic-beta': 'server-side-fallback-2026-07-01'
       },
       body: JSON.stringify({
         model: MODEL,
         max_tokens: MAX_TOKENS,
         output_config: { effort: 'low' },
+        fallbacks: 'default',
         messages: messages.map(m => ({ role: 'user', content: m.content }))
       })
     });
 
     const data = await response.json();
-    if (response.ok) recordUsage(flexologist);
-    if (!response.ok) console.error('Anthropic API error', response.status, JSON.stringify(data));
-    res.status(response.status).json(data);
+    if (!response.ok) {
+      console.error('Anthropic API error', response.status, JSON.stringify(data));
+      return res.status(response.status).json(data);
+    }
+
+    // Send only the note text to the browser (drop thinking and fallback blocks).
+    const textBlocks = (data.content || []).filter(b => b.type === 'text' && b.text);
+    if (data.stop_reason === 'refusal' || textBlocks.length === 0) {
+      console.error('No note text returned', data.stop_reason, JSON.stringify(data.stop_details || null));
+      return res.status(502).json({ error: 'The AI did not return a note (' + data.stop_reason + '). Please try again.' });
+    }
+    recordUsage(flexologist);
+    res.json({ content: textBlocks.map(b => ({ type: 'text', text: b.text })), stop_reason: data.stop_reason });
   } catch (err) {
     console.error('Generate failed', err);
     res.status(500).json({ error: 'Could not reach the note service.' });
