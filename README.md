@@ -92,6 +92,19 @@ Once deployed to Render, you'll have:
 
 ---
 
+## 📱 Install as a Phone App
+
+The site is a Progressive Web App (PWA), so it can be added to an iPhone or Android
+home screen and opens full screen like a native app. Step-by-step instructions for
+Flexologists are in [INSTALL_APP.md](INSTALL_APP.md).
+
+PWA files: `public/manifest.webmanifest`, `public/sw.js` (service worker), `public/icons/`.
+The service worker caches the page so the app opens without signal; `/api/*` is never
+cached, so note generation always needs internet. To force every phone to refresh its
+cached copy, bump `VERSION` at the top of `public/sw.js`.
+
+---
+
 ## 🛠️ Local Development
 
 ### Run Locally
