@@ -15,7 +15,8 @@ const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || '';
 const MODEL = process.env.CLAUDE_MODEL || 'claude-sonnet-5-5';
 const MAX_TOKENS = 8000;            // room for thinking plus a short note
 // Shared team access code for /api/generate. Flexologists enter it once per device.
-const TEAM_ACCESS_CODE = process.env.TEAM_ACCESS_CODE || '';
+// TEAM_ACESS_CODE (one C) is also accepted, since that spelling is already set on Render.
+const TEAM_ACCESS_CODE = process.env.TEAM_ACCESS_CODE || process.env.TEAM_ACESS_CODE || '';
 if (!TEAM_ACCESS_CODE) console.warn('WARNING: TEAM_ACCESS_CODE is not set. /api/generate is only protected by the same-site check.');
 const RATE_LIMIT_PER_HOUR = Number(process.env.RATE_LIMIT_PER_HOUR) || 60;
 
@@ -120,20 +121,31 @@ app.post('/api/generate', async (req, res) => {
       headers: {
         'Content-Type': 'application/json',
         'x-api-key': ANTHROPIC_KEY,
-        'anthropic-version': '2023-06-01'
+        'anthropic-version': '2023-06-01',
+        'anthropic-beta': 'server-side-fallback-2026-07-01'
       },
       body: JSON.stringify({
         model: MODEL,
         max_tokens: MAX_TOKENS,
         output_config: { effort: 'low' },
+        // If the model declines a request, retry it on a fallback model in the same call.
+        fallbacks: 'default',
         messages: messages.map(m => ({ role: 'user', content: m.content }))
       })
     });
 
     const data = await response.json();
-    if (response.ok) recordUsage(flexologist);
-    if (!response.ok) console.error('Anthropic API error', response.status, JSON.stringify(data));
-    res.status(response.status).json(data);
+    if (!response.ok) {
+      console.error('Anthropic API error', response.status, JSON.stringify(data));
+      return res.status(response.status).json(data);
+    }
+    const text = (data.content || []).filter(b => b.type === 'text').map(b => b.text).join('').trim();
+    if (data.stop_reason === 'refusal' || !text) {
+      console.error('No note text returned', data.stop_reason, JSON.stringify(data.stop_details || null));
+      return res.status(502).json({ error: 'The note service returned no note. Please try again.' });
+    }
+    recordUsage(flexologist);
+    res.json(data);
   } catch (err) {
     console.error('Generate failed', err);
     res.status(500).json({ error: 'Could not reach the note service.' });
