@@ -121,6 +121,8 @@
   }
 
   .tab-content.active { display: block; }
+  .last-note-bar { max-width: 900px; margin: 0 auto; padding: 12px 20px 0; }
+  .last-note-bar > .btn { width: 100%; }
 
   @keyframes fadeIn { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
 
@@ -496,6 +498,15 @@
 <div class="tabs-container">
   <button class="tab-button active" onclick="switchTab('full-form')">📋 Full Session Form</button>
   <button class="tab-button" onclick="switchTab('quick-voice')">🎤 Quick Voice Notes</button>
+</div>
+
+<div class="last-note-bar">
+  <button class="btn btn-outline" id="last-note-btn" onclick="toggleLastNote()">↺ Show my last note</button>
+  <div id="last-note-panel" class="card" style="display:none; margin-top: 12px;">
+    <div class="card-label" id="last-note-label">Last note</div>
+    <div class="clubready-box" id="last-note-text" style="white-space: pre-wrap;"></div>
+    <button class="btn btn-primary" id="last-note-copy" onclick="copyLastNote()" style="width: 100%; margin-top: 12px;">Copy to Clipboard</button>
+  </div>
 </div>
 
 <!-- ─────────────────────────────────────── TAB 1: FULL FORM ─────────────────────────────────────── -->
@@ -1149,6 +1160,7 @@
           <div class="wave-bar"></div>
         </div>
         <div class="mic-status" id="qv-status">Tap to start recording</div>
+        <button class="btn btn-outline" id="qv-reset-btn" onclick="resetQVNote()" style="width: 100%; margin-top: 12px;">↺ Clear &amp; start over</button>
       </div>
 
       <div class="card">
@@ -1236,7 +1248,8 @@
 
   let qvState = {
     selectedStyle: 'clubready',
-    isRecording: false
+    isRecording: false,
+    listening: false
   };
 
   let recognition = null;
@@ -1523,7 +1536,7 @@
     return [
       "You are a documentation assistant for StretchLab. Write a ClubReady internal session note for other flexologists. NOT client-facing - professional clinical handoff only.",
       "",
-      "Format: Start with Phase, then use WHAT:, WHY:, NEXT: as ALL CAPS section headers, each followed by one dense clinical paragraph. No bullet points.",
+      "Format: Begin with SUMMARY: followed by exactly 2 sentences giving a general overview of the session. Then the Phase, then WHAT:, WHY:, NEXT: as ALL CAPS section headers, each followed by one dense clinical paragraph. No bullet points.",
       "",
       "SESSION DATA:",
       "Periodization Phase: " + (state.periodizationPhase || 'Not recorded'),
@@ -1555,7 +1568,7 @@
       "Homework: "         + arr('homework') + (state.homeworkDetail ? ' | ' + state.homeworkDetail : ''),
       "Membership Rec: "   + (state.membershipRec || 'N/A'),
       "",
-      "RULES: Total note must be UNDER 175 WORDS. Be concise. Start with Phase and periodization context. WHAT: = body parts worked + ROM findings + PNF (2-3 sentences). WHY: = core rationale + main factors + phase relevance (1-2 sentences). NEXT: = primary goal + next focus + homework (2-3 sentences). If membership rec provided end NEXT with: Flex recommended [membership]. ALL CAPS headers. No bullets."
+      "RULES: Total note must be UNDER 200 WORDS. Be concise. Start with SUMMARY: (exactly 2 sentences, a general overview of the session), then Phase and periodization context. WHAT: = body parts worked + ROM findings + PNF (2-3 sentences). WHY: = core rationale + main factors + phase relevance (1-2 sentences). NEXT: = primary goal + next focus + homework (2-3 sentences). If membership rec provided end NEXT with: Flex recommended [membership]. ALL CAPS headers. No bullets."
     ].join('\n');
   }
 
@@ -1594,6 +1607,7 @@
         body: JSON.stringify({
           max_tokens: 1024,
           flexologist: state.email || 'unknown',
+          kind: 'full',
           messages: [{ role: 'user', content: buildPrompt() }]
         })
       });
@@ -1615,6 +1629,7 @@
       const html = text
         .replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')
         .replace(/\n/g,'<br>')
+        .replace(/SUMMARY:/g,'<strong style="color:#1a7a6e">SUMMARY:</strong>')
         .replace(/WHAT:/g,'<strong style="color:#1a7a6e">WHAT:</strong>')
         .replace(/WHY:/g, '<strong style="color:#1a7a6e">WHY:</strong>')
         .replace(/NEXT:/g,'<strong style="color:#1a7a6e">NEXT:</strong>');
@@ -1713,8 +1728,54 @@
     };
 
     recognition.onend = () => {
-      if (qvState.isRecording) recognition.start();
+      qvState.listening = false;
+      if (qvState.isRecording) safeStartRecognition();
     };
+    recognition.onstart = () => { qvState.listening = true; };
+
+    // Typing in the transcript (or clearing it) becomes the new starting text,
+    // so the next recording adds to what is shown instead of bringing back old words.
+    document.getElementById('qv-transcript').addEventListener('input', (e) => {
+      e.target.dataset.final = e.target.value ? e.target.value.replace(/\s*$/, ' ') : '';
+    });
+  }
+
+  function safeStartRecognition() {
+    if (!recognition || qvState.listening) return;
+    try {
+      recognition.start();
+    } catch (err) {
+      // The previous session is still closing. Try again shortly.
+      setTimeout(() => { if (qvState.isRecording && !qvState.listening) { try { recognition.start(); } catch (e) {} } }, 300);
+    }
+  }
+
+  // Stops any recording and clears the transcript, note and errors so a new
+  // voice note can start without reloading the page.
+  function resetQVNote() {
+    qvState.isRecording = false;
+    if (recognition) {
+      recognition.onend = null;
+      try { recognition.abort(); } catch (e) {}
+    }
+    qvState.listening = false;
+    const ta = document.getElementById('qv-transcript');
+    ta.value = '';
+    ta.dataset.final = '';
+    document.getElementById('qv-output').textContent = '';
+    document.getElementById('qv-output-section').style.display = 'none';
+    document.getElementById('qv-error').style.display = 'none';
+    const btn = document.getElementById('qv-mic-btn');
+    btn.classList.remove('recording');
+    document.getElementById('qv-status').textContent = 'Tap to start recording';
+    document.getElementById('qv-status').classList.remove('active');
+    document.getElementById('qv-waveform').classList.remove('active');
+    const gen = document.getElementById('qv-gen-btn');
+    gen.disabled = false;
+    gen.textContent = '✦ Generate Note';
+    // Build a fresh recognizer so no stuck state carries over.
+    setupQVSpeech();
+    showToast('Voice note cleared');
   }
 
   function toggleQVRecording() {
@@ -1725,7 +1786,7 @@
   function startQVRecording() {
     if (!recognition) return;
     qvState.isRecording = true;
-    recognition.start();
+    safeStartRecognition();
     const btn = document.getElementById('qv-mic-btn');
     btn.classList.add('recording');
     document.getElementById('qv-status').textContent = 'Recording...';
@@ -1793,7 +1854,8 @@ ${styleInstructions[qvState.selectedStyle]}
 ${prevNote ? 'Previous session note for context:\n"' + prevNote + '"\n\n' : ''}The Flexologist said this after the session (raw, conversational):
 "${transcript}"
 
-Extract the relevant clinical information and write a polished, professional note. No preamble — just the note.`;
+Extract the relevant clinical information and write a polished, professional note.
+Begin the note with a line starting "SUMMARY:" followed by exactly 2 sentences giving a general overview of the session, then a blank line, then the note in the style above. No other preamble.`;
 
     try {
       const resp = await teamFetch('/api/generate', {
@@ -1802,6 +1864,7 @@ Extract the relevant clinical information and write a polished, professional not
         body: JSON.stringify({
           max_tokens: 1024,
           flexologist: 'QV-' + (clientName || 'Unknown'),
+          kind: 'quick',
           messages: [{ role: 'user', content: prompt }]
         })
       });
@@ -1832,6 +1895,49 @@ Extract the relevant clinical information and write a polished, professional not
       const btn = document.getElementById('qv-copy-btn');
       btn.textContent = '✓ Copied!';
       setTimeout(() => { btn.textContent = 'Copy to Clipboard'; }, 2000);
+    });
+  }
+
+  async function toggleLastNote() {
+    const panel = document.getElementById('last-note-panel');
+    const btn = document.getElementById('last-note-btn');
+    if (panel.style.display !== 'none') {
+      panel.style.display = 'none';
+      btn.textContent = '↺ Show my last note';
+      return;
+    }
+    btn.disabled = true;
+    btn.textContent = 'Loading...';
+    try {
+      const resp = await teamFetch('/api/last-note', { method: 'GET' });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(data.error || ('Error ' + resp.status));
+      if (!data.note) {
+        showToast('No saved note from this connection in the last 7 days');
+        btn.textContent = '↺ Show my last note';
+        return;
+      }
+      const when = new Date(data.note.savedAt);
+      document.getElementById('last-note-label').textContent =
+        'Last note (' + (data.note.kind === 'quick' ? 'Quick Voice' : 'Full Form') + ', ' +
+        when.toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) + ')';
+      document.getElementById('last-note-text').textContent = data.note.text;
+      panel.style.display = 'block';
+      btn.textContent = '✕ Hide last note';
+    } catch (e) {
+      showToast(navigator.onLine ? 'Could not load last note: ' + e.message : 'You\'re offline.');
+      btn.textContent = '↺ Show my last note';
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  function copyLastNote() {
+    const text = document.getElementById('last-note-text').textContent;
+    navigator.clipboard.writeText(text).then(() => {
+      const b = document.getElementById('last-note-copy');
+      b.textContent = '✓ Copied!';
+      setTimeout(() => { b.textContent = 'Copy to Clipboard'; }, 2000);
     });
   }
 
