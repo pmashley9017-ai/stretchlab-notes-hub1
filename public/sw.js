@@ -1,7 +1,7 @@
 // StretchLab Notes Hub service worker.
 // Keeps the app shell (page, icons, fonts) available so the app opens fast and
 // still opens with no signal. Note generation (/api/*) always goes to the network.
-const VERSION = 'sl-notes-v1';
+const VERSION = 'sl-notes-v2';
 const SHELL = [
   '/',
   '/manifest.webmanifest',

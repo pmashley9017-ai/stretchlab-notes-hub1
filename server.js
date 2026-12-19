@@ -91,12 +91,45 @@ function recordUsage(flexologist) {
   saveLog(log);
 }
 
+// Last note per IP address, so a flexologist can get it back after a reload or
+// a lost page. Devices on the same Wi-Fi usually share one IP, so this is the
+// last note made from that network. Kept next to the usage log, for 7 days.
+const LAST_NOTES_FILE = path.join(path.dirname(LOG_FILE), 'sl_last_notes.json');
+const LAST_NOTE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+const LAST_NOTE_MAX_ENTRIES = 1000;
+let lastNotes = {};
+try {
+  if (fs.existsSync(LAST_NOTES_FILE)) lastNotes = JSON.parse(fs.readFileSync(LAST_NOTES_FILE, 'utf8')) || {};
+} catch (e) { lastNotes = {}; }
+
+function saveLastNotes() {
+  try {
+    const tmp = LAST_NOTES_FILE + '.tmp';
+    fs.writeFileSync(tmp, JSON.stringify(lastNotes));
+    fs.renameSync(tmp, LAST_NOTES_FILE);
+  } catch (e) {
+    console.error('Could not save last notes:', e.message);
+  }
+}
+
+function rememberLastNote(ip, text, kind) {
+  const now = Date.now();
+  lastNotes[ip] = { text, kind: kind === 'quick' ? 'quick' : 'full', savedAt: new Date(now).toISOString() };
+  // Drop old entries and keep the file small.
+  const entries = Object.entries(lastNotes)
+    .filter(([, n]) => now - Date.parse(n.savedAt) < LAST_NOTE_MAX_AGE_MS)
+    .sort(([, a], [, b]) => Date.parse(b.savedAt) - Date.parse(a.savedAt))
+    .slice(0, LAST_NOTE_MAX_ENTRIES);
+  lastNotes = Object.fromEntries(entries);
+  saveLastNotes();
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // API ENDPOINTS
 // ─────────────────────────────────────────────────────────────────────────────
 
 app.post('/api/generate', async (req, res) => {
-  const { messages, flexologist } = req.body || {};
+  const { messages, flexologist, kind } = req.body || {};
 
   if (!sameSite(req)) {
     return res.status(403).json({ error: 'Requests must come from the Notes Hub page.' });
@@ -145,11 +178,20 @@ app.post('/api/generate', async (req, res) => {
       return res.status(502).json({ error: 'The note service returned no note. Please try again.' });
     }
     recordUsage(flexologist);
+    rememberLastNote(req.ip, text, kind);
     res.json(data);
   } catch (err) {
     console.error('Generate failed', err);
     res.status(500).json({ error: 'Could not reach the note service.' });
   }
+});
+
+app.get('/api/last-note', (req, res) => {
+  if (!sameSite(req)) return res.status(403).json({ error: 'Requests must come from the Notes Hub page.' });
+  if (!hasTeamCode(req)) return res.status(401).json({ error: 'Team access code required.', code: 'team_code_required' });
+  const note = lastNotes[req.ip];
+  if (!note || Date.now() - Date.parse(note.savedAt) >= LAST_NOTE_MAX_AGE_MS) return res.json({ note: null });
+  res.json({ note });
 });
 
 app.get('/api/stats', (req, res) => {
