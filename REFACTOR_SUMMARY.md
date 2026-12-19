@@ -170,7 +170,7 @@ Share new URL: `https://stretchlab-notes-hub-unified.onrender.com`
 ### Environment Variables Needed
 ```
 ANTHROPIC_API_KEY=sk-ant-api03-YOUR_KEY (REQUIRED)
-ADMIN_PASSWORD=your_password (optional, default: admin2024)
+ADMIN_PASSWORD=your_password (optional; dashboard is disabled when unset)
 PORT=10000 (optional, default: 10000)
 ```
 
@@ -188,7 +188,7 @@ PORT=10000 (optional, default: 10000)
 - API routes at `/api/*`
 
 ### Database/Persistence
-- Uses `/tmp/sl_usage.json` for usage tracking
+- Uses `USAGE_LOG_PATH` (default `./data/sl_usage.json`) for usage tracking
 - Data persists within Render instance
 - **Note:** Render free tier resets weekly, so usage stats won't be permanent (upgrade to paid for persistence)
 

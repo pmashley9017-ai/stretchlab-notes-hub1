@@ -1,17 +1,67 @@
 const express = require('express');
-const cors = require('cors');
+const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 
 const app = express();
-app.use(cors());
-app.use(express.json({ limit: '10mb' }));
+app.set('trust proxy', 1); // Render sits behind a proxy; needed for real client IPs
+// No cross-site CORS: the page and the API are served from the same origin.
+app.use(express.json({ limit: '200kb' }));
 app.use(express.static(path.join(__dirname, 'public')));
 
 const ANTHROPIC_KEY = process.env.ANTHROPIC_API_KEY || '';
-const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || 'admin2024';
+// No default: the admin dashboard stays disabled until ADMIN_PASSWORD is set.
+const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || '';
+const MODEL = process.env.CLAUDE_MODEL || 'claude-sonnet-5-5';
+const MAX_TOKENS = 8000;            // room for thinking plus a short note
+// Shared team access code for /api/generate. Flexologists enter it once per device.
+// TEAM_ACESS_CODE (one C) is also accepted, since that spelling is already set on Render.
+const TEAM_ACCESS_CODE = process.env.TEAM_ACCESS_CODE || process.env.TEAM_ACESS_CODE || '';
+if (!TEAM_ACCESS_CODE) console.warn('WARNING: TEAM_ACCESS_CODE is not set. /api/generate is only protected by the same-site check.');
+const RATE_LIMIT_PER_HOUR = Number(process.env.RATE_LIMIT_PER_HOUR) || 60;
 
-const LOG_FILE = '/tmp/sl_usage.json';
+function escapeHtml(s) {
+  return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+function safeEqual(a, b) {
+  const ha = crypto.createHash('sha256').update(String(a)).digest();
+  const hb = crypto.createHash('sha256').update(String(b)).digest();
+  return crypto.timingSafeEqual(ha, hb);
+}
+
+function hasTeamCode(req) {
+  if (!TEAM_ACCESS_CODE) return true;
+  const code = req.get('x-team-code') || '';
+  return Boolean(code) && safeEqual(code, TEAM_ACCESS_CODE);
+}
+
+function checkAdmin(req) {
+  return ADMIN_PASSWORD && req.query.pw === ADMIN_PASSWORD;
+}
+
+// Only accept note requests sent by this site's own page.
+function sameSite(req) {
+  const src = req.get('origin') || req.get('referer') || '';
+  try { return new URL(src).host === req.get('host'); } catch (e) { return false; }
+}
+
+// Simple per-IP limit so a leaked URL can't run up the API bill.
+const hits = new Map();
+function rateLimited(ip) {
+  const now = Date.now(), hour = 60 * 60 * 1000;
+  const recent = (hits.get(ip) || []).filter(t => now - t < hour);
+  recent.push(now);
+  hits.set(ip, recent);
+  return recent.length > RATE_LIMIT_PER_HOUR;
+}
+
+// Usage log. /tmp is wiped on every restart, so default to ./data and let
+// USAGE_LOG_PATH point at a persistent disk (on Render: add a Disk mounted at
+// /var/data and set USAGE_LOG_PATH=/var/data/sl_usage.json).
+const LOG_FILE = process.env.USAGE_LOG_PATH || path.join(__dirname, 'data', 'sl_usage.json');
+try { fs.mkdirSync(path.dirname(LOG_FILE), { recursive: true }); } catch (e) {}
+console.log('Usage log file:', LOG_FILE);
 
 function loadLog() {
   try {
@@ -21,7 +71,14 @@ function loadLog() {
 }
 
 function saveLog(log) {
-  try { fs.writeFileSync(LOG_FILE, JSON.stringify(log, null, 2)); } catch(e) {}
+  try {
+    // Write then rename, so a crash mid-write can't corrupt the log.
+    const tmp = LOG_FILE + '.tmp';
+    fs.writeFileSync(tmp, JSON.stringify(log, null, 2));
+    fs.renameSync(tmp, LOG_FILE);
+  } catch(e) {
+    console.error('Could not save usage log:', e.message);
+  }
 }
 
 function recordUsage(flexologist) {
@@ -29,7 +86,7 @@ function recordUsage(flexologist) {
   const today = new Date().toISOString().slice(0, 10);
   log.total = (log.total || 0) + 1;
   log.byDate[today] = (log.byDate[today] || 0) + 1;
-  const key = (flexologist || 'unknown').toLowerCase().trim();
+  const key = String(flexologist || 'unknown').slice(0, 120).toLowerCase().trim();
   log.byFlex[key] = (log.byFlex[key] || 0) + 1;
   saveLog(log);
 }
@@ -39,8 +96,21 @@ function recordUsage(flexologist) {
 // ─────────────────────────────────────────────────────────────────────────────
 
 app.post('/api/generate', async (req, res) => {
-  const { messages, max_tokens, flexologist } = req.body;
+  const { messages, flexologist } = req.body || {};
 
+  if (!sameSite(req)) {
+    return res.status(403).json({ error: 'Requests must come from the Notes Hub page.' });
+  }
+  if (!hasTeamCode(req)) {
+    return res.status(401).json({ error: 'Team access code required.', code: 'team_code_required' });
+  }
+  if (rateLimited(req.ip)) {
+    return res.status(429).json({ error: 'Too many notes this hour. Please try again later.' });
+  }
+  if (!Array.isArray(messages) || messages.length === 0 || messages.length > 4 ||
+      !messages.every(m => m && m.role === 'user' && typeof m.content === 'string' && m.content.length <= 20000)) {
+    return res.status(400).json({ error: 'Invalid note request.' });
+  }
   if (!ANTHROPIC_KEY) {
     return res.status(500).json({ error: 'API key not configured on server.' });
   }
@@ -51,25 +121,39 @@ app.post('/api/generate', async (req, res) => {
       headers: {
         'Content-Type': 'application/json',
         'x-api-key': ANTHROPIC_KEY,
-        'anthropic-version': '2023-06-01'
+        'anthropic-version': '2023-06-01',
+        'anthropic-beta': 'server-side-fallback-2026-07-01'
       },
       body: JSON.stringify({
-        model: 'claude-sonnet-4-5',
-        max_tokens: max_tokens || 1024,
-        messages
+        model: MODEL,
+        max_tokens: MAX_TOKENS,
+        output_config: { effort: 'low' },
+        // If the model declines a request, retry it on a fallback model in the same call.
+        fallbacks: 'default',
+        messages: messages.map(m => ({ role: 'user', content: m.content }))
       })
     });
 
     const data = await response.json();
-    if (response.ok) recordUsage(flexologist);
-    res.status(response.status).json(data);
+    if (!response.ok) {
+      console.error('Anthropic API error', response.status, JSON.stringify(data));
+      return res.status(response.status).json(data);
+    }
+    const text = (data.content || []).filter(b => b.type === 'text').map(b => b.text).join('').trim();
+    if (data.stop_reason === 'refusal' || !text) {
+      console.error('No note text returned', data.stop_reason, JSON.stringify(data.stop_details || null));
+      return res.status(502).json({ error: 'The note service returned no note. Please try again.' });
+    }
+    recordUsage(flexologist);
+    res.json(data);
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    console.error('Generate failed', err);
+    res.status(500).json({ error: 'Could not reach the note service.' });
   }
 });
 
 app.get('/api/stats', (req, res) => {
-  if (!req.query.pw || req.query.pw !== ADMIN_PASSWORD) {
+  if (!checkAdmin(req)) {
     return res.status(401).json({ error: 'Invalid admin password.' });
   }
   const log = loadLog();
@@ -83,8 +167,8 @@ app.get('/api/stats', (req, res) => {
 });
 
 app.get('/api/dashboard', (req, res) => {
-  if (!req.query.pw || req.query.pw !== ADMIN_PASSWORD) {
-    return res.status(401).send('<h2>Add ?pw=yourAdminPassword to the URL</h2>');
+  if (!checkAdmin(req)) {
+    return res.status(401).send('<h2>Not authorized.</h2>');
   }
   const log = loadLog();
   const byDate = log.byDate || {};
@@ -92,8 +176,8 @@ app.get('/api/dashboard', (req, res) => {
   const estimatedCost = ((log.total || 0) * 0.004).toFixed(2);
   const sortedDates = Object.entries(byDate).sort(([a],[b]) => b.localeCompare(a)).slice(0,30);
   const sortedFlex  = Object.entries(byFlex).sort(([,a],[,b]) => b - a);
-  const dateRows = sortedDates.map(([d,n]) => `<tr><td>${d}</td><td>${n}</td></tr>`).join('');
-  const flexRows = sortedFlex.map(([f,n]) => `<tr><td>${f}</td><td>${n}</td></tr>`).join('');
+  const dateRows = sortedDates.map(([d,n]) => `<tr><td>${escapeHtml(d)}</td><td>${Number(n)}</td></tr>`).join('');
+  const flexRows = sortedFlex.map(([f,n]) => `<tr><td>${escapeHtml(f)}</td><td>${Number(n)}</td></tr>`).join('');
 
   res.send(`<!DOCTYPE html><html><head><title>StretchLab Usage</title>
 <meta name="viewport" content="width=device-width,initial-scale=1">
